@@ -1,5 +1,6 @@
 torch==2.8.0
 transformers==4.55.4
 discord.py==2.7.1
+aiohttp-socks==0.12.0
 pymorphy3==2.0.6
 numpy<2.3

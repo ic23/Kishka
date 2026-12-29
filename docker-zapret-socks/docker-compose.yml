@@ -1,0 +1,35 @@
+services:
+  zapret-socks:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kashka-zapret-socks:latest
+    container_name: zapret-socks
+    restart: unless-stopped
+    # nftables + NFQUEUE работают только внутри сетевого namespace контейнера:
+    # хостовая система и её firewall не изменяются.
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    # Если nft внутри контейнера получает "Operation not permitted" —
+    # раскомментируй одну из строк ниже:
+    # security_opt:
+    #   - seccomp:unconfined
+    # privileged: true
+    environment:
+      # имя файла из generated-strategies/ (можно менять без пересборки образа)
+      ZAPRET_STRATEGY: "general (ALT11).nfqws2"
+      # откуда брать свежие стратегии Flowseal (ветка/тег)
+      ZAPRET_STRATEGY_REF: "main"
+      # версия zapret2 (можно "latest", но тогда дергается GitHub API)
+      ZAPRET2_VERSION: "v1.0.8"
+      # автообновление стратегий, секунды; 0 — выключить
+      ZAPRET_UPDATE_INTERVAL: "21600"
+      SOCKS_PORT: "1080"
+    ports:
+      # наружу (в систему) торчит только SOCKS5 на loopback
+      - "127.0.0.1:1080:1080"
+    # Если на сервере подменяется DNS:
+    # dns:
+    #   - 1.1.1.1
+    #   - 8.8.8.8

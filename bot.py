@@ -1,10 +1,11 @@
 import argparse
 import asyncio
-from setup_kashka import settings, ensure_model
+from setup_kashka import settings, ensure_model, load_env
 import os
 import re
 import time
 from collections import OrderedDict
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import discord
 import torch
@@ -29,16 +30,51 @@ def question(msg, bot_id):
     return " ".join(text.split())[:400] or ("мяу" if tagged or name else "")
 
 
+def client_proxy_options():
+    """DISCORD_PROXY=http://... или socks5://127.0.0.1:1080 из .env."""
+    raw = os.getenv("DISCORD_PROXY", "").strip()
+    if not raw:
+        return {}
+    if raw.lower().startswith(("socks4", "socks5", "socks5h")):
+        return {"socks_proxy": raw}
+    parts = urlsplit(raw)
+    if parts.username is None:
+        return {"proxy": raw}
+    import aiohttp
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parts.port}" if parts.port else host
+    clean = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    auth = aiohttp.BasicAuth(unquote(parts.username), unquote(parts.password or ""))
+    return {"proxy": clean, "proxy_auth": auth}
+
+
 class Kashka(discord.Client):
-    def __init__(self, channels, model):
+    def __init__(self, channels, model, proxy=None, proxy_auth=None, socks_proxy=None):
         intents = discord.Intents.none()
         intents.guilds = intents.guild_messages = intents.message_content = True
-        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+        options = {}
+        if proxy:
+            options["proxy"] = proxy
+        if proxy_auth is not None:
+            options["proxy_auth"] = proxy_auth
+        self._socks_proxy = socks_proxy
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none(), **options)
         self.channels_allowed = channels
         self.model_pair = model
         self.turns = OrderedDict()
         self.lock = asyncio.Lock()
         self.waiting = 0
+
+    async def login(self, token):
+        if self._socks_proxy:
+            try:
+                from aiohttp_socks import ProxyConnector
+            except ImportError:
+                raise SystemExit("Для SOCKS-прокси установи aiohttp-socks: .venv/bin/pip install aiohttp-socks") from None
+            self.http.connector = ProxyConnector.from_url(self._socks_proxy)
+        return await super().login(token)
 
     async def on_ready(self):
         print("Кашка в Discord. Разрешено каналов —", len(self.channels_allowed))
@@ -86,7 +122,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--test", action="store_true", help="проверка без Discord")
     args = parser.parse_args()
-    torch.set_num_threads(min(4, os.cpu_count() or 1))
+    load_env()
+    try:
+        threads = int(os.getenv("KASHKA_THREADS", "0"))
+    except ValueError:
+        threads = 0
+    if threads <= 0:
+        threads = min(4, os.cpu_count() or 1)
+    torch.set_num_threads(max(1, min(threads, os.cpu_count() or 1, 6)))
     try:
         if not args.test:
             token, channels = settings()
@@ -98,9 +141,9 @@ def main():
     if args.test:
         print("Кашка —", answer(*load(), [], "привет, как дела?"))
         return
-    print("Загружаю Кашку…")
+    print("Загружаю Кашку…", flush=True)
     try:
-        Kashka(channels, load()).run(token)
+        Kashka(channels, load(), **client_proxy_options()).run(token)
     except discord.LoginFailure:
         raise SystemExit("Проверь Bot Token.") from None
     except discord.PrivilegedIntentsRequired:
